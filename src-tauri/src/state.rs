@@ -7,7 +7,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 
 use crate::input_hook::Counts;
-use crate::storage::{self, SaveData};
+use crate::storage::{self, Biome, SaveData, ShelfJar};
 
 const TICKS_PER_SECOND: usize = 10;
 const FLOW_WINDOW_TICKS: usize = 10 * TICKS_PER_SECOND;
@@ -18,6 +18,19 @@ const SAVE_DEBOUNCE: Duration = Duration::from_secs(60);
 const DORMANT_AFTER_HOURS: i64 = 48;
 const WAKE_KEYSTROKES: u32 = 20;
 const MAX_DUST: u32 = 15;
+
+pub const JAR_ENERGY: f64 = 30_000.0;
+/// Unlock order: the n-th completed jar unlocks the (n+1)-th biome.
+const BIOME_ORDER: [Biome; 3] = [Biome::ForestMoss, Biome::DesertTerrarium, Biome::TwilightBiolume];
+
+fn unlock_for(unlocked: &mut Vec<Biome>, completed: u32) {
+    let n = (completed as usize + 1).min(BIOME_ORDER.len());
+    for b in &BIOME_ORDER[..n] {
+        if !unlocked.contains(b) {
+            unlocked.push(*b);
+        }
+    }
+}
 
 pub fn energy_gain(c: &Counts, flow: bool) -> f64 {
     let base = c.normal as f64 + c.enter as f64 * 2.0 + c.clicks as f64 * 0.5;
@@ -105,8 +118,13 @@ impl Engine {
         }
         if !c.is_empty() {
             let jar = &mut self.save.active_jar;
+            let before = jar.energy;
             jar.energy += energy_gain(c, flow);
             jar.last_active_at = now;
+            if before < JAR_ENERGY && jar.energy >= JAR_ENERGY {
+                stats.completed_count += 1;
+                unlock_for(&mut self.save.unlocked_biomes, stats.completed_count);
+            }
             stats.today_keystrokes += c.keystrokes() as u64;
             stats.total_keystrokes += c.keystrokes() as u64;
             self.wake_left = self.wake_left.saturating_sub(c.keystrokes());
@@ -127,6 +145,51 @@ impl Engine {
 
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+    }
+
+    pub fn can_archive(&self) -> bool {
+        self.save.active_jar.energy >= JAR_ENERGY
+    }
+
+    /// Moves a completed jar to the shelf and starts a fresh one with the same biome.
+    pub fn archive(&mut self, now: DateTime<Utc>) -> bool {
+        if !self.can_archive() {
+            return false;
+        }
+        let jar = self.save.active_jar.clone();
+        self.save.shelf.push(ShelfJar {
+            id: jar.id,
+            seed: jar.seed,
+            biome: jar.biome,
+            total_energy: jar.energy,
+            completed_at: now,
+        });
+        self.save.active_jar = storage::new_jar(jar.biome, &self.save.shelf, now);
+        self.wake_left = 0;
+        self.dirty = true;
+        self.save_now();
+        true
+    }
+
+    /// Switches the growing jar's biome; seed and energy stay, so switching back restores its look.
+    pub fn set_biome(&mut self, biome: Biome) -> bool {
+        if !self.save.unlocked_biomes.contains(&biome) {
+            return false;
+        }
+        self.save.active_jar.biome = biome;
+        self.dirty = true;
+        true
+    }
+
+    /// Wipes jars, shelf and stats; window and display settings are kept.
+    pub fn reset(&mut self, now: DateTime<Utc>) {
+        let settings = self.save.settings.clone();
+        self.save = SaveData::new(now);
+        self.save.settings = settings;
+        self.flow = Flow::new();
+        self.wake_left = 0;
+        self.dirty = true;
+        self.save_now();
     }
 
     pub fn save_if_due(&mut self) {
@@ -199,6 +262,35 @@ mod tests {
         let b = e.apply(&keys(1), now, day2).unwrap();
         assert_eq!(b.today_keystrokes, 1);
         assert_eq!(e.save.stats.total_keystrokes, 5);
+    }
+
+    #[test]
+    fn completion_unlocks_next_biome_and_archive_starts_new_jar() {
+        let now = Utc::now();
+        let path = std::env::temp_dir().join(format!("keyrium-archive-{}.json", std::process::id()));
+        let mut e = Engine::new(SaveData::new(now), path.clone(), now);
+        let day = e.save.stats.today_date;
+        assert!(!e.set_biome(Biome::DesertTerrarium));
+        assert!(!e.archive(now));
+
+        e.save.active_jar.energy = JAR_ENERGY - 1.0;
+        e.apply(&keys(1), now, day);
+        assert_eq!(e.save.stats.completed_count, 1);
+        assert_eq!(e.save.unlocked_biomes, vec![Biome::ForestMoss, Biome::DesertTerrarium]);
+        e.apply(&keys(1), now, day); // already complete: no double count
+        assert_eq!(e.save.stats.completed_count, 1);
+
+        let old = e.save.active_jar.clone();
+        assert!(e.archive(now));
+        assert_eq!(e.save.shelf.len(), 1);
+        assert_eq!((e.save.shelf[0].seed, e.save.shelf[0].biome), (old.seed, old.biome));
+        assert_eq!(e.save.active_jar.energy, 0.0);
+        assert_ne!(e.save.active_jar.id, old.id);
+
+        assert!(e.set_biome(Biome::DesertTerrarium));
+        e.reset(now);
+        assert_eq!((e.save.shelf.len(), e.save.unlocked_biomes.len()), (0, 1));
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

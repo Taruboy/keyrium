@@ -4,13 +4,13 @@
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::time::Duration;
 
-use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use tauri::{Emitter, PhysicalPosition, PhysicalSize, WebviewWindow};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GWLP_HWNDPARENT, HWND_BOTTOM, HWND_TOP,
+    EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GetClassNameW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GWLP_HWNDPARENT, HWND_BOTTOM, HWND_TOP,
     MA_NOACTIVATE, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SetWindowLongPtrW, SetWindowPos, WINDOWPOS, WINEVENT_OUTOFCONTEXT, WM_MOUSEACTIVATE,
     WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
@@ -25,6 +25,7 @@ static HWND_RAW: AtomicIsize = AtomicIsize::new(0);
 static TOPMOST: AtomicBool = AtomicBool::new(false);
 static DESKTOP_FOREGROUND: AtomicBool = AtomicBool::new(false);
 static PASSTHROUGH: AtomicBool = AtomicBool::new(false);
+static ALT_HOVER: AtomicBool = AtomicBool::new(false);
 
 fn own_hwnd() -> HWND {
     HWND(HWND_RAW.load(Relaxed) as *mut _)
@@ -137,16 +138,33 @@ fn spawn_alt_poll(win: WebviewWindow) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_millis(100));
-            if !TOPMOST.load(Relaxed) {
-                continue;
+            let mut hover = false;
+            if TOPMOST.load(Relaxed) {
+                let alt_down = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) } as u16 & 0x8000 != 0;
+                let want = !alt_down;
+                if PASSTHROUGH.swap(want, Relaxed) != want {
+                    let _ = win.set_ignore_cursor_events(want);
+                }
+                hover = alt_down && cursor_over_widget();
             }
-            let alt_down = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) } as u16 & 0x8000 != 0;
-            let want = !alt_down;
-            if PASSTHROUGH.swap(want, Relaxed) != want {
-                let _ = win.set_ignore_cursor_events(want);
+            // The webview sees no mouseenter until the cursor moves, and no mouseleave once
+            // click-through is back on, so Alt-hover is reported from here.
+            if ALT_HOVER.swap(hover, Relaxed) != hover {
+                let _ = win.emit("alt-hover", hover);
             }
         }
     });
+}
+
+/// Privacy: the cursor position is only compared with our own window rect, never kept.
+fn cursor_over_widget() -> bool {
+    let mut pt = POINT::default();
+    let mut rect = RECT::default();
+    let ok = unsafe { GetCursorPos(&mut pt).is_ok() && GetWindowRect(own_hwnd(), &mut rect).is_ok() };
+    ok && pt.x >= rect.left
+        && pt.x < rect.right
+        && pt.y >= rect.top
+        && pt.y < rect.bottom
 }
 
 pub fn size_for(scale: u32) -> PhysicalSize<u32> {
