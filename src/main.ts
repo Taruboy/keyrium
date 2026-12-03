@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
 
 const W = 96;
 const H = 112;
@@ -46,6 +47,9 @@ function present() {
 }
 
 let locked = true;
+invoke<boolean>("is_locked").then((v) => {
+  locked = v;
+});
 listen<boolean>("lock-changed", (e) => {
   locked = e.payload;
 });

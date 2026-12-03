@@ -1,0 +1,187 @@
+//! Turns 100ms input counts into energy, Flow state and daily stats, and owns save timing.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::Serialize;
+
+use crate::input_hook::Counts;
+use crate::storage::{self, SaveData};
+
+const TICKS_PER_SECOND: usize = 10;
+const FLOW_WINDOW_TICKS: usize = 10 * TICKS_PER_SECOND;
+const FLOW_ENTER_KEYSTROKES: u32 = 25;
+const FLOW_EXIT_IDLE_TICKS: u32 = 5 * TICKS_PER_SECOND as u32;
+const FLOW_BONUS: f64 = 1.5;
+const SAVE_DEBOUNCE: Duration = Duration::from_secs(60);
+
+pub fn energy_gain(c: &Counts, flow: bool) -> f64 {
+    let base = c.normal as f64 + c.enter as f64 * 2.0 + c.clicks as f64 * 0.5;
+    if flow { base * FLOW_BONUS } else { base }
+}
+
+/// Flow: 25+ keystrokes within the last 10s enters; 5s without a keystroke leaves.
+#[derive(Debug)]
+pub struct Flow {
+    ring: [u32; FLOW_WINDOW_TICKS],
+    idx: usize,
+    idle_ticks: u32,
+    pub active: bool,
+}
+
+impl Flow {
+    pub fn new() -> Self {
+        Self { ring: [0; FLOW_WINDOW_TICKS], idx: 0, idle_ticks: 0, active: false }
+    }
+
+    pub fn tick(&mut self, keystrokes: u32) -> bool {
+        self.ring[self.idx] = keystrokes;
+        self.idx = (self.idx + 1) % FLOW_WINDOW_TICKS;
+        self.idle_ticks = if keystrokes > 0 { 0 } else { self.idle_ticks.saturating_add(1) };
+        self.active = if self.active {
+            self.idle_ticks < FLOW_EXIT_IDLE_TICKS
+        } else {
+            keystrokes > 0 && self.ring.iter().sum::<u32>() >= FLOW_ENTER_KEYSTROKES
+        };
+        self.active
+    }
+}
+
+/// Payload of the `input-batch` event.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Batch {
+    pub normal: u32,
+    pub enter: u32,
+    pub backspace: u32,
+    pub clicks: u32,
+    pub wheel_delta: i32,
+    pub is_flow: bool,
+    pub total_energy: f64,
+    pub today_keystrokes: u64,
+}
+
+pub struct Engine {
+    pub save: SaveData,
+    path: PathBuf,
+    flow: Flow,
+    dirty: bool,
+    last_saved: Instant,
+}
+
+impl Engine {
+    pub fn new(save: SaveData, path: PathBuf) -> Self {
+        Self { save, path, flow: Flow::new(), dirty: false, last_saved: Instant::now() }
+    }
+
+    /// Applies one tick of input. Returns a batch when there was input or Flow changed.
+    pub fn apply(&mut self, c: &Counts, now: DateTime<Utc>, today: NaiveDate) -> Option<Batch> {
+        let stats = &mut self.save.stats;
+        if stats.today_date != today {
+            stats.today_date = today;
+            stats.today_keystrokes = 0;
+            self.dirty = true;
+        }
+
+        let was_flow = self.flow.active;
+        let flow = self.flow.tick(c.keystrokes());
+        if c.is_empty() && flow == was_flow {
+            return None;
+        }
+        if !c.is_empty() {
+            let jar = &mut self.save.active_jar;
+            jar.energy += energy_gain(c, flow);
+            jar.last_active_at = now;
+            stats.today_keystrokes += c.keystrokes() as u64;
+            stats.total_keystrokes += c.keystrokes() as u64;
+            self.dirty = true;
+        }
+        Some(Batch {
+            normal: c.normal,
+            enter: c.enter,
+            backspace: c.erase,
+            clicks: c.clicks,
+            wheel_delta: c.wheel_up as i32 - c.wheel_down as i32,
+            is_flow: flow,
+            total_energy: self.save.active_jar.energy,
+            today_keystrokes: stats.today_keystrokes,
+        })
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn save_if_due(&mut self) {
+        if self.dirty && self.last_saved.elapsed() >= SAVE_DEBOUNCE {
+            self.save_now();
+        }
+    }
+
+    pub fn save_now(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        match storage::save(&self.path, &self.save) {
+            Ok(()) => self.dirty = false,
+            Err(e) => eprintln!("[keyrium] save failed: {e}"),
+        }
+        self.last_saved = Instant::now();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(n: u32) -> Counts {
+        Counts { normal: n, ..Default::default() }
+    }
+
+    #[test]
+    fn energy_weights_and_flow_bonus() {
+        let c = Counts { normal: 4, enter: 1, erase: 3, clicks: 2, ..Default::default() };
+        assert_eq!(energy_gain(&c, false), 7.0);
+        assert_eq!(energy_gain(&c, true), 10.5);
+    }
+
+    #[test]
+    fn flow_enters_at_25_in_10s_and_leaves_after_5s_idle() {
+        let mut f = Flow::new();
+        for _ in 0..24 {
+            assert!(!f.tick(1));
+        }
+        assert!(f.tick(1));
+        for _ in 0..49 {
+            assert!(f.tick(0));
+        }
+        assert!(!f.tick(0));
+
+        // 24 keystrokes spread so the oldest leaves the 10s window: never enters.
+        let mut slow = Flow::new();
+        for _ in 0..30 {
+            slow.tick(1);
+            for _ in 0..4 {
+                slow.tick(0);
+            }
+        }
+        assert!(!slow.active);
+    }
+
+    #[test]
+    fn daily_reset_and_batch_contents() {
+        let now = Utc::now();
+        let mut e = Engine::new(SaveData::new(now), std::env::temp_dir().join("unused.json"));
+        let day1 = e.save.stats.today_date;
+        let day2 = day1.succ_opt().unwrap();
+
+        let b = e.apply(&Counts { enter: 1, wheel_down: 2, ..keys(3) }, now, day1).unwrap();
+        assert_eq!((b.today_keystrokes, b.wheel_delta, b.total_energy), (4, -2, 5.0));
+        assert_eq!(e.apply(&Counts::default(), now, day1), None);
+
+        let b = e.apply(&keys(1), now, day2).unwrap();
+        assert_eq!(b.today_keystrokes, 1);
+        assert_eq!(e.save.stats.total_keystrokes, 5);
+    }
+}
