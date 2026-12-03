@@ -15,6 +15,9 @@ const FLOW_ENTER_KEYSTROKES: u32 = 25;
 const FLOW_EXIT_IDLE_TICKS: u32 = 5 * TICKS_PER_SECOND as u32;
 const FLOW_BONUS: f64 = 1.5;
 const SAVE_DEBOUNCE: Duration = Duration::from_secs(60);
+const DORMANT_AFTER_HOURS: i64 = 48;
+const WAKE_KEYSTROKES: u32 = 20;
+const MAX_DUST: u32 = 15;
 
 pub fn energy_gain(c: &Counts, flow: bool) -> f64 {
     let base = c.normal as f64 + c.enter as f64 * 2.0 + c.clicks as f64 * 0.5;
@@ -60,19 +63,30 @@ pub struct Batch {
     pub is_flow: bool,
     pub total_energy: f64,
     pub today_keystrokes: u64,
+    pub dust: u32,
 }
 
 pub struct Engine {
     pub save: SaveData,
     path: PathBuf,
     flow: Flow,
+    /// Keystrokes still needed to shake off dormancy dust (0 = awake).
+    wake_left: u32,
     dirty: bool,
     last_saved: Instant,
 }
 
 impl Engine {
-    pub fn new(save: SaveData, path: PathBuf) -> Self {
-        Self { save, path, flow: Flow::new(), dirty: false, last_saved: Instant::now() }
+    /// Dormancy is decided once at startup: 48h+ since the last input means a dusty jar.
+    pub fn new(save: SaveData, path: PathBuf, now: DateTime<Utc>) -> Self {
+        let idle = now - save.active_jar.last_active_at;
+        let wake_left = if idle.num_hours() >= DORMANT_AFTER_HOURS { WAKE_KEYSTROKES } else { 0 };
+        Self { save, path, flow: Flow::new(), wake_left, dirty: false, last_saved: Instant::now() }
+    }
+
+    /// Dust pixels on the glass: 15 when dormant, shaken off evenly over 20 keystrokes.
+    pub fn dust(&self) -> u32 {
+        (MAX_DUST * self.wake_left).div_ceil(WAKE_KEYSTROKES)
     }
 
     /// Applies one tick of input. Returns a batch when there was input or Flow changed.
@@ -95,6 +109,7 @@ impl Engine {
             jar.last_active_at = now;
             stats.today_keystrokes += c.keystrokes() as u64;
             stats.total_keystrokes += c.keystrokes() as u64;
+            self.wake_left = self.wake_left.saturating_sub(c.keystrokes());
             self.dirty = true;
         }
         Some(Batch {
@@ -106,6 +121,7 @@ impl Engine {
             is_flow: flow,
             total_energy: self.save.active_jar.energy,
             today_keystrokes: stats.today_keystrokes,
+            dust: self.dust(),
         })
     }
 
@@ -172,7 +188,7 @@ mod tests {
     #[test]
     fn daily_reset_and_batch_contents() {
         let now = Utc::now();
-        let mut e = Engine::new(SaveData::new(now), std::env::temp_dir().join("unused.json"));
+        let mut e = Engine::new(SaveData::new(now), std::env::temp_dir().join("unused.json"), now);
         let day1 = e.save.stats.today_date;
         let day2 = day1.succ_opt().unwrap();
 
@@ -183,5 +199,21 @@ mod tests {
         let b = e.apply(&keys(1), now, day2).unwrap();
         assert_eq!(b.today_keystrokes, 1);
         assert_eq!(e.save.stats.total_keystrokes, 5);
+    }
+
+    #[test]
+    fn dormancy_dust_shakes_off_over_20_keystrokes() {
+        let now = Utc::now();
+        let path = std::env::temp_dir().join("unused.json");
+        let mut save = SaveData::new(now);
+        save.active_jar.last_active_at = now - chrono::Duration::hours(47);
+        assert_eq!(Engine::new(save.clone(), path.clone(), now).dust(), 0);
+
+        save.active_jar.last_active_at = now - chrono::Duration::hours(48);
+        let mut e = Engine::new(save, path, now);
+        assert_eq!(e.dust(), 15);
+        let day = e.save.stats.today_date;
+        assert_eq!(e.apply(&keys(10), now, day).unwrap().dust, 8);
+        assert_eq!(e.apply(&keys(10), now, day).unwrap().dust, 0);
     }
 }

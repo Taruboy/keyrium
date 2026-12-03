@@ -40,16 +40,43 @@ fn is_locked(app: AppHandle) -> bool {
     engine(&app).save.settings.position_locked
 }
 
+/// Everything the widget needs to draw its first frame; later changes arrive as `input-batch`.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
+    seed: u32,
+    biome: storage::Biome,
+    energy: f64,
+    today_keystrokes: u64,
+    dust: u32,
+    time_tint_enabled: bool,
+}
+
+#[tauri::command]
+fn snapshot(app: AppHandle) -> Snapshot {
+    let e = engine(&app);
+    let s = &e.save;
+    Snapshot {
+        seed: s.active_jar.seed,
+        biome: s.active_jar.biome,
+        energy: s.active_jar.energy,
+        today_keystrokes: s.stats.today_keystrokes,
+        dust: e.dust(),
+        time_tint_enabled: s.settings.time_tint_enabled,
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         // A second instance would double-count input and overwrite save.json; it just exits.
         .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
-        .invoke_handler(tauri::generate_handler![is_locked])
+        .invoke_handler(tauri::generate_handler![is_locked, snapshot])
         .setup(|app| {
             let path = storage::default_path()?;
-            let save = storage::load(&path, Utc::now())?;
+            let now = Utc::now();
+            let save = storage::load(&path, now)?;
             let settings = save.settings.clone();
-            app.manage::<Shared>(Arc::new(Mutex::new(Engine::new(save, path))));
+            app.manage::<Shared>(Arc::new(Mutex::new(Engine::new(save, path, now))));
 
             let win = app.get_webview_window("main").expect("main window");
             window_ctrl::install(&win)?;
