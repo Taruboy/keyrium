@@ -1,0 +1,19 @@
+[package]
+name = "keyrium"
+version = "0.1.0"
+description = "Pixel-art desktop terrarium that grows with your typing"
+edition = "2024"
+rust-version = "1.92"
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.0", features = ["tray-icon"] }
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Accessibility",
+  "Win32_UI_Shell",
+  "Win32_UI_Input_KeyboardAndMouse",
+] }
