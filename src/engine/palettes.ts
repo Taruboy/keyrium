@@ -14,11 +14,14 @@ export interface BiomePalette {
   gravel: [dark: string, light: string];
   /** Ground cover (moss / sand ripples / dark moss). */
   cover: [lower: string, top: string];
+  /** Near-opaque glass interior, top to bottom: contents read the same on any wallpaper. */
+  backdrop: [top: string, bottom: string];
 }
 
 export const GLASS = {
   outline: "#2B3340",
-  fill: "#A8C6D9",
+  /** Light ring outside the dark outline so the jar's silhouette survives dark wallpapers. */
+  rim: "#E8EEF2",
   shine: "#FFFFFF",
   cork: "#B87D4B",
   corkDark: "#8C5630",
@@ -31,18 +34,21 @@ export const PALETTES: Record<Biome, BiomePalette> = {
     soil: { deep: "#3E2723", surface: "#5D4037", accent: "#795548" },
     gravel: ["#546E7A", "#78909C"],
     cover: ["#3B7A57", "#82C96E"],
+    backdrop: ["#DCE9E6", "#B4CCC6"],
   },
   desert_terrarium: {
     plant: { shadow: "#3B5249", base: "#5F8D4E", highlight: "#A4BE7B", glow: "#FFD93D" },
     soil: { deep: "#8D5524", surface: "#C68642", accent: "#E0AC69" },
     gravel: ["#6B3F1C", "#A86B32"],
     cover: ["#C68642", "#E0AC69"],
+    backdrop: ["#F4E9D6", "#DCC7A4"],
   },
   twilight_biolume: {
     plant: { shadow: "#1B1F3B", base: "#3A4F7A", highlight: "#5EEAD4", glow: "#C084FC" },
     soil: { deep: "#181825", surface: "#2A2A40", accent: "#45475A" },
     gravel: ["#181825", "#45475A"],
     cover: ["#1B1F3B", "#3A4F7A"],
+    backdrop: ["#121428", "#20234A"],
   },
 };
 

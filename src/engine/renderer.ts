@@ -49,18 +49,59 @@ function forEachInterior(fn: (x: number, y: number) => void) {
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (insideJar(x, y)) fn(x, y);
 }
 
-const OUTLINE: [number, number][] = [];
-for (let y = 0; y < H; y++) {
-  for (let x = 0; x < W; x++) {
-    if (!insideJar(x, y) && (insideJar(x + 1, y) || insideJar(x - 1, y) || insideJar(x, y + 1) || insideJar(x, y - 1))) {
-      OUTLINE.push([x, y]);
+const OUTLINE_PX = 2;
+const isCork = (x: number, y: number) => x >= CORK.x0 && x <= CORK.x1 && y >= CORK.y0 && y <= CORK.y1;
+
+/** Pixels just outside `filled` (4-neighbour), i.e. one ring grown around it. */
+function ring(filled: Set<number>): [number, number][] {
+  const out: [number, number][] = [];
+  const has = (x: number, y: number) => x >= 0 && x < W && y >= 0 && y < H && filled.has(y * W + x);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (!has(x, y) && (has(x + 1, y) || has(x - 1, y) || has(x, y + 1) || has(x, y - 1))) out.push([x, y]);
     }
   }
+  return out;
 }
 
-const GLASS_BACK = layer((ctx) => forEachInterior((x, y) => dot(ctx, x, y, GLASS.fill, 0.2)));
+// Silhouette = glass interior + cork; the outline grows OUTLINE_PX rings around it, the rim one more.
+const silhouette = new Set<number>();
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (insideJar(x, y) || isCork(x, y)) silhouette.add(y * W + x);
+const OUTLINE: [number, number][] = [];
+for (let i = 0; i < OUTLINE_PX; i++) {
+  const r = ring(silhouette);
+  for (const [x, y] of r) silhouette.add(y * W + x);
+  OUTLINE.push(...r);
+}
+const RIM = ring(silhouette);
+
+/** Interior pixels touching the wall (sides and top): the glass edge catches light, more on the left. */
+const GLOSS: [number, number, number][] = [];
+forEachInterior((x, y) => {
+  if (!insideJar(x - 1, y) || !insideJar(x + 1, y) || !insideJar(x, y - 1)) GLOSS.push([x, y, x < W / 2 ? 0.45 : 0.2]);
+});
+
+const BACKDROP_ALPHA = 0.94;
+const BACKDROP_BANDS = 4;
+const NECK_TOP = 17;
+
+/** Interior fill in a few flat bands (pixel-art gradient), lighter at the top, with the wall gloss
+ *  behind substrate and flora so soil and plants cover it naturally. */
+function backdrop(bp: Blueprint): HTMLCanvasElement {
+  const [top, bottom] = bp.palette.backdrop.map((c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)));
+  return layer((ctx) => {
+    forEachInterior((x, y) => {
+      const band = Math.floor(((y - NECK_TOP) / (GRAVEL_TOP - NECK_TOP)) * BACKDROP_BANDS);
+      const t = Math.min(BACKDROP_BANDS - 1, Math.max(0, band)) / (BACKDROP_BANDS - 1);
+      const [r, g, b] = top.map((v, i) => Math.round(v + (bottom[i] - v) * t));
+      dot(ctx, x, y, `rgb(${r},${g},${b})`, BACKDROP_ALPHA);
+    });
+    for (const [x, y, a] of GLOSS) dot(ctx, x, y, GLASS.shine, a);
+  });
+}
 
 const GLASS_FRONT = layer((ctx) => {
+  for (const [x, y] of RIM) dot(ctx, x, y, GLASS.rim, 0.55);
   for (const [x, y] of OUTLINE) dot(ctx, x, y, GLASS.outline);
   for (let y = CORK.y0; y <= CORK.y1; y++) {
     for (let x = CORK.x0; x <= CORK.x1; x++) {
@@ -98,6 +139,7 @@ export class Renderer {
   private ctx: Ctx;
   private bp: Blueprint | null = null;
   private soil: HTMLCanvasElement | null = null;
+  private back: HTMLCanvasElement | null = null;
   private floraKey = "";
   private flora = layer(() => {});
   private shownAt = -1;
@@ -113,6 +155,7 @@ export class Renderer {
   private setBlueprint(bp: Blueprint) {
     this.bp = bp;
     this.soil = substrate(bp);
+    this.back = backdrop(bp);
     this.floraKey = "";
     this.shownAt = -1;
   }
@@ -156,7 +199,7 @@ export class Renderer {
     const swayX = (p: Px) => (insideJar(p.x + dx, p.y) ? p.x + dx : p.x);
 
     ctx.clearRect(0, 0, W, H);
-    ctx.drawImage(GLASS_BACK, 0, 0);
+    ctx.drawImage(this.back!, 0, 0);
     ctx.drawImage(this.soil!, 0, 0);
     ctx.drawImage(this.staticFlora(shown, night), 0, 0);
     for (const p of shown) if (p.sway && !(night && p.glow)) dot(ctx, swayX(p), p.y, p.c);
