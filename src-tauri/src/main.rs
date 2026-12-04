@@ -14,6 +14,7 @@ use chrono::{Local, Utc};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewWindow, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 use state::Engine;
 use storage::{Pos, Settings, WindowMode};
@@ -77,6 +78,7 @@ fn main() {
     tauri::Builder::default()
         // A second instance would double-count input and overwrite save.json; it just exits.
         .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .invoke_handler(tauri::generate_handler![
             is_locked,
             snapshot,
@@ -189,11 +191,15 @@ fn build_tray(
     let (s2, s3, s4) = (s2?, s3?, s4?);
     let size = Submenu::with_items(app, "크기", true, &[&s2, &s3, &s4])?;
 
+    // The registry entry is the truth (the user can also remove it in Task Manager).
+    let autostart_on = app.autolaunch().is_enabled().unwrap_or(settings.auto_start);
+    let autostart = CheckMenuItem::with_id(app, "autostart", "윈도우 시작 시 자동 실행", true, autostart_on, None::<&str>)?;
+
     let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
     let sep = || PredefinedMenuItem::separator(app);
     let menu = Menu::with_items(
         app,
-        &[&stats, &sep()?, &shelf, &settings_item, &sep()?, &lock, &mode, &size, &sep()?, &quit],
+        &[&stats, &sep()?, &shelf, &settings_item, &sep()?, &lock, &mode, &size, &autostart, &sep()?, &quit],
     )?;
 
     let scale_items = [(2, s2), (3, s3), (4, s4)];
@@ -229,6 +235,17 @@ fn build_tray(
                         .try_for_each(|(s, item)| item.set_checked(*s == picked))
                         .and_then(|_| window_ctrl::resize_anchored(&win, window_ctrl::size_for(picked)))
                 }
+                "autostart" => autostart.is_checked().map(|on| {
+                    let launcher = app.autolaunch();
+                    match if on { launcher.enable() } else { launcher.disable() } {
+                        Ok(()) => update_settings(app, |s| s.auto_start = on),
+                        Err(e) => {
+                            // Keep the checkmark honest when the registry write fails.
+                            let _ = autostart.set_checked(!on);
+                            eprintln!("[keyrium] autostart toggle failed: {e}");
+                        }
+                    }
+                }),
                 "quit" => {
                     app.exit(0);
                     Ok(())
