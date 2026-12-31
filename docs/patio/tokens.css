@@ -1,0 +1,86 @@
+/* Patio 스타일 토큰. tokens.json에서 만든 파일. */
+:root {
+  --font-display: "Hahmlet", "Nanum Myeongjo", "AppleMyungjo", "Batang", serif;
+  --font-sans: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  --font-count: "VT323", "IBM Plex Sans KR", ui-monospace, monospace;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-edge-min: 1rem;
+  --space-edge-max: 3rem;
+  --space-cell-min: 1.25rem;
+  --space-cell-max: 2rem;
+  --space-section-min: 3.5rem;
+  --space-section-max: 7rem;
+  --space-stack-min: 1.75rem;
+  --space-stack-max: 3.5rem;
+  --radius-none: 0px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --tile-pitch: 3.5rem;
+  --size-control: 3rem;
+  --size-control-sm: 2.5rem;
+  --frame-min: 80rem;
+  --frame-max: 110rem;
+}
+:root,[data-theme="light"] {
+  --page: #f9fbf7;
+  --ground: #eaf0e7;
+  --ground-dot: #d9e3d6;
+  --surface: #ffffff;
+  --surface-hover: #eef4ec;
+  --ink: #14322a;
+  --ink-body: #3b534b;
+  --ink-muted: #566b62;
+  --line: #cdd8cc;
+  --line-strong: #6c8177;
+  --accent: #08724a;
+  --accent-hover: #075f3e;
+  --accent-edge: #043f29;
+  --on-accent: #ffffff;
+  --accent-ink: #08724a;
+  --focus: #08724a;
+  --danger: #a82a45;
+  --tile-green: #2f9e6e;
+  --tile-green-lift: #48b184;
+  --tile-pink: #f4a6bd;
+  --tile-pink-lift: #f8bfcf;
+  --tile-lemon: #f3cf45;
+  --tile-lemon-lift: #f7de77;
+  --tile-sky: #8fc3ea;
+  --tile-sky-lift: #abd3f1;
+  --on-tile: #14322a;
+  --shadow-plate: 0 5px 0 #14322a3d;
+}
+[data-theme="dark"] {
+  --page: #10211c;
+  --ground: #0a1713;
+  --ground-dot: #152a23;
+  --surface: #18302a;
+  --surface-hover: #203d35;
+  --ink: #eff6f0;
+  --ink-body: #c3d1c9;
+  --ink-muted: #9db1a7;
+  --line: #2c463d;
+  --line-strong: #7f968b;
+  --accent: #67d3a2;
+  --accent-hover: #83dfb5;
+  --accent-edge: #2f8f66;
+  --on-accent: #0a1713;
+  --accent-ink: #7fdcb2;
+  --focus: #f3cf45;
+  --danger: #ff9db2;
+  --tile-green: #2f9e6e;
+  --tile-green-lift: #48b184;
+  --tile-pink: #f4a6bd;
+  --tile-pink-lift: #f8bfcf;
+  --tile-lemon: #f3cf45;
+  --tile-lemon-lift: #f7de77;
+  --tile-sky: #8fc3ea;
+  --tile-sky-lift: #abd3f1;
+  --on-tile: #14322a;
+  --shadow-plate: 0 5px 0 #0a171366;
+}
+@media (prefers-contrast: more) { :root,[data-theme] { --line: var(--line-strong); } }

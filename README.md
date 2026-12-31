@@ -56,4 +56,4 @@ docs/           소개 페이지 (GitHub Pages)
 
 ## 라이선스
 
-[MIT](LICENSE). 소개 페이지의 Inter와 Pretendard 글꼴은 SIL Open Font License를 따릅니다(`docs/bridge/fonts`).
+[MIT](LICENSE). 소개 페이지는 Google Fonts의 Hahmlet과 IBM Plex Sans KR을 씁니다(SIL Open Font License).
